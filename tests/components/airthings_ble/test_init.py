@@ -3,6 +3,7 @@
 import asyncio
 from copy import deepcopy
 from datetime import timedelta
+import logging
 import struct
 from unittest.mock import patch
 
@@ -13,6 +14,12 @@ from airthings_ble import (
     UnsupportedDeviceError,
 )
 from bleak import BleakError
+from bleak_retry_connector import (
+    BleakAbortedError,
+    BleakConnectionError,
+    BleakNotFoundError,
+    BleakOutOfConnectionSlotsError,
+)
 from freezegun.api import FrozenDateTimeFactory
 import pytest
 from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
@@ -178,6 +185,13 @@ async def test_setup_retries_when_device_not_found(
             "Could not read data from the Airthings device (BleakError)",
             id="update_failed",
         ),
+        pytest.param(
+            {DEVICE_MODEL: WAVE_DEVICE_INFO.model.value},
+            None,
+            BleakNotFoundError("boom"),
+            "Could not read data from the Airthings device (BleakNotFoundError)",
+            id="unreachable",
+        ),
         # An entry without a stored device model first reads the device to
         # migrate. Only that read fails; a later read would succeed.
         pytest.param(
@@ -186,6 +200,13 @@ async def test_setup_retries_when_device_not_found(
             [BleakError("boom"), WAVE_DEVICE_INFO],
             "Could not read the Airthings device model during migration (BleakError)",
             id="migration_failed",
+        ),
+        pytest.param(
+            {},
+            None,
+            [DisconnectedError("boom"), WAVE_DEVICE_INFO],
+            "Could not read the Airthings device model during migration (DisconnectedError)",
+            id="migration_disconnected",
         ),
         pytest.param(
             {DEVICE_MODEL: WAVE_DEVICE_INFO.model.value},
@@ -237,48 +258,83 @@ async def test_setup_retries_on_failed_read(
 
 
 @pytest.mark.parametrize(
-    ("device_info", "side_effect", "message"),
+    ("device_info", "side_effect", "message", "level"),
     [
         pytest.param(
             None,
-            BleakError("boom"),
+            BleakError("private-error"),
             "Could not read data from the Airthings device (BleakError)",
+            logging.ERROR,
             id="bleak_error",
         ),
         pytest.param(
             None,
-            DisconnectedError("boom"),
-            "Could not read data from the Airthings device (DisconnectedError)",
+            BleakNotFoundError("private-error"),
+            "BleakNotFoundError",
+            logging.INFO,
+            id="not_found",
+        ),
+        pytest.param(
+            None,
+            BleakConnectionError("private-error"),
+            "BleakConnectionError",
+            logging.INFO,
+            id="connection_failed",
+        ),
+        pytest.param(
+            None,
+            BleakAbortedError("private-error"),
+            "BleakAbortedError",
+            logging.INFO,
+            id="aborted",
+        ),
+        pytest.param(
+            None,
+            DisconnectedError("private-error"),
+            "DisconnectedError",
+            logging.INFO,
             id="disconnected",
         ),
         pytest.param(
             None,
-            TimeoutError("boom"),
+            BleakOutOfConnectionSlotsError("private-error"),
+            "BleakOutOfConnectionSlotsError",
+            logging.ERROR,
+            id="no_slots",
+        ),
+        pytest.param(
+            None,
+            TimeoutError("private-error"),
             "Could not read data from the Airthings device (TimeoutError)",
+            logging.ERROR,
             id="timeout",
         ),
         pytest.param(
             None,
-            UnsupportedDeviceError("boom"),
+            UnsupportedDeviceError("private-error"),
             "Could not read data from the Airthings device (UnsupportedDeviceError)",
+            logging.ERROR,
             id="unsupported",
         ),
         pytest.param(
             None,
-            ValueError("boom"),
+            ValueError("private-error"),
             "Could not read data from the Airthings device (ValueError)",
+            logging.ERROR,
             id="value_error",
         ),
         pytest.param(
             None,
-            struct.error("boom"),
+            struct.error("private-error"),
             "Could not read data from the Airthings device (error)",
+            logging.ERROR,
             id="struct_error",
         ),
         pytest.param(
             INCOMPLETE_WAVE_DEVICE_INFO,
             None,
             "The Airthings device did not return complete data, retrying",
+            logging.ERROR,
             id="incomplete_read",
         ),
     ],
@@ -290,6 +346,7 @@ async def test_sensors_unavailable_while_update_fails(
     device_info: AirthingsDevice | None,
     side_effect: Exception | None,
     message: str,
+    level: int,
 ) -> None:
     """Test sensors become unavailable when an update fails and recover after."""
     entry = MockConfigEntry(
@@ -311,16 +368,22 @@ async def test_sensors_unavailable_while_update_fails(
     entity_id = "sensor.airthings_wave_123456_battery"
     assert hass.states.get(entity_id).state == "85"
 
-    with patch_airthings_ble(device_info, side_effect=side_effect):
-        freezer.tick(DEFAULT_SCAN_INTERVAL)
-        async_fire_time_changed(hass)
-        await hass.async_block_till_done()
+    caplog.clear()
+    with patch_airthings_ble(device_info, side_effect=side_effect) as update_device:
+        for _ in range(2):
+            freezer.tick(DEFAULT_SCAN_INTERVAL)
+            async_fire_time_changed(hass)
+            await hass.async_block_till_done()
+            assert entry.state is ConfigEntryState.LOADED
+            assert hass.states.get(entity_id).state == STATE_UNAVAILABLE
 
-    assert message in caplog.text
-    assert "boom" not in caplog.text
-
-    assert entry.state is ConfigEntryState.LOADED
-    assert hass.states.get(entity_id).state == STATE_UNAVAILABLE
+    assert update_device.await_count == 2
+    assert "private-error" not in caplog.text
+    assert [
+        record.levelno
+        for record in caplog.records
+        if message in record.getMessage() and record.levelno >= logging.INFO
+    ] == [level]
 
     with patch_airthings_ble(WAVE_DEVICE_INFO):
         freezer.tick(DEFAULT_SCAN_INTERVAL)
@@ -328,6 +391,7 @@ async def test_sensors_unavailable_while_update_fails(
         await hass.async_block_till_done()
 
     assert hass.states.get(entity_id).state == "85"
+    assert caplog.messages.count("Fetching airthings_ble data recovered") == 1
 
 
 async def test_sensor_unknown_while_value_missing(

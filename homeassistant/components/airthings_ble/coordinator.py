@@ -13,7 +13,12 @@ from airthings_ble import (
 )
 from bleak import BleakError
 from bleak.backends.device import BLEDevice
-from bleak_retry_connector import close_stale_connections_by_address
+from bleak_retry_connector import (
+    BleakAbortedError,
+    BleakConnectionError,
+    BleakNotFoundError,
+    close_stale_connections_by_address,
+)
 
 from homeassistant.components import bluetooth
 from homeassistant.components.bluetooth import BluetoothReachabilityIntent
@@ -21,7 +26,11 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import device_registry as dr, issue_registry as ir
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.helpers.update_coordinator import (
+    DataUpdateCoordinator,
+    UpdateFailed,
+    UpdateFailedUnreachable,
+)
 
 from .const import (
     AIRTHINGS_CLOUD_DOCUMENTATION_URL,
@@ -35,6 +44,13 @@ from .const import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+_UNREACHABLE_ERRORS = (
+    BleakAbortedError,
+    BleakConnectionError,
+    BleakNotFoundError,
+    DisconnectedError,
+)
 
 type AirthingsBLEConfigEntry = ConfigEntry[AirthingsBLEDataUpdateCoordinator]
 
@@ -110,7 +126,12 @@ class AirthingsBLEDataUpdateCoordinator(DataUpdateCoordinator[AirthingsDevice]):
             ValueError,
             struct.error,
         ) as err:
-            raise UpdateFailed(
+            error_cls = (
+                UpdateFailedUnreachable
+                if isinstance(err, _UNREACHABLE_ERRORS)
+                else UpdateFailed
+            )
+            raise error_cls(
                 translation_domain=DOMAIN,
                 translation_key=translation_key,
                 translation_placeholders={"error_type": type(err).__name__},
