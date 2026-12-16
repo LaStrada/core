@@ -1,6 +1,7 @@
 """Diagnostics for Airthings BLE."""
 
 import re
+from time import monotonic
 from typing import Any
 
 from airthings_ble import AirthingsChip, DisconnectedError, UnsupportedDeviceError
@@ -52,6 +53,17 @@ async def async_get_config_entry_diagnostics(
         }
     interval = coordinator.update_interval
     diagnostics["last_update_success"] = coordinator.last_update_success
+    diagnostics["consecutive_read_failures"] = coordinator.consecutive_read_failures
+    diagnostics["seconds_since_last_successful_read"] = (
+        int(monotonic() - coordinator.last_successful_read)
+        if coordinator.last_successful_read is not None
+        else None
+    )
+    diagnostics["last_read_duration_seconds"] = (
+        round(coordinator.last_read_duration, 3)
+        if coordinator.last_read_duration is not None
+        else None
+    )
     diagnostics["update_interval_seconds"] = (
         interval.total_seconds() if interval is not None else None
     )
