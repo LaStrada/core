@@ -29,6 +29,7 @@ from homeassistant.components.airthings_ble.const import (
     DEVICE_SPECIFIC_SCAN_INTERVAL,
     DOMAIN,
 )
+from homeassistant.components.bluetooth import BluetoothReachabilityIntent
 from homeassistant.components.homeassistant import (
     DOMAIN as HA_DOMAIN,
     HomeAssistantService,
@@ -143,19 +144,19 @@ async def test_setup_retries_when_device_not_found(
     with (
         patch_async_ble_device_from_address(None),
         patch(
-            "homeassistant.components.airthings_ble.coordinator.bluetooth."
-            "async_address_reachability_diagnostics",
-            return_value="mock reachability reason",
-        ),
+            "homeassistant.components.bluetooth.async_address_reachability_diagnostics",
+            return_value="No connection slots available",
+        ) as reachability,
     ):
         await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
 
     assert entry.state is ConfigEntryState.SETUP_RETRY
-    assert (
-        "Could not find Airthings device with address "
-        f"{WAVE_SERVICE_INFO.address}: mock reachability reason" in caplog.text
+    reachability.assert_called_once_with(
+        hass, WAVE_SERVICE_INFO.address.upper(), BluetoothReachabilityIntent.CONNECTION
     )
+    assert "No connection slots available" in caplog.text
+    assert WAVE_SERVICE_INFO.address.lower() not in caplog.text.lower()
 
 
 @pytest.mark.parametrize(
@@ -174,7 +175,7 @@ async def test_setup_retries_when_device_not_found(
             {DEVICE_MODEL: WAVE_DEVICE_INFO.model.value},
             None,
             BleakError("boom"),
-            "Unable to fetch data: boom",
+            "Could not read data from the Airthings device (BleakError)",
             id="update_failed",
         ),
         # An entry without a stored device model first reads the device to
@@ -183,7 +184,7 @@ async def test_setup_retries_when_device_not_found(
             {},
             None,
             [BleakError("boom"), WAVE_DEVICE_INFO],
-            "Unable to fetch data for migration: boom",
+            "Could not read the Airthings device model during migration (BleakError)",
             id="migration_failed",
         ),
         pytest.param(
@@ -232,34 +233,47 @@ async def test_setup_retries_on_failed_read(
     assert entry.data == entry_data
     assert len(hass.states.async_all()) == 0
     assert message in caplog.text
+    assert "boom" not in caplog.text
 
 
 @pytest.mark.parametrize(
     ("device_info", "side_effect", "message"),
     [
         pytest.param(
-            None, BleakError("boom"), "Unable to fetch data: boom", id="bleak_error"
+            None,
+            BleakError("boom"),
+            "Could not read data from the Airthings device (BleakError)",
+            id="bleak_error",
         ),
         pytest.param(
             None,
             DisconnectedError("boom"),
-            "Unable to fetch data: boom",
+            "Could not read data from the Airthings device (DisconnectedError)",
             id="disconnected",
         ),
         pytest.param(
-            None, TimeoutError("boom"), "Unable to fetch data: boom", id="timeout"
+            None,
+            TimeoutError("boom"),
+            "Could not read data from the Airthings device (TimeoutError)",
+            id="timeout",
         ),
         pytest.param(
             None,
             UnsupportedDeviceError("boom"),
-            "Unable to fetch data: boom",
+            "Could not read data from the Airthings device (UnsupportedDeviceError)",
             id="unsupported",
         ),
         pytest.param(
-            None, ValueError("boom"), "Unable to fetch data: boom", id="value_error"
+            None,
+            ValueError("boom"),
+            "Could not read data from the Airthings device (ValueError)",
+            id="value_error",
         ),
         pytest.param(
-            None, struct.error("boom"), "Unable to fetch data: boom", id="struct_error"
+            None,
+            struct.error("boom"),
+            "Could not read data from the Airthings device (error)",
+            id="struct_error",
         ),
         pytest.param(
             INCOMPLETE_WAVE_DEVICE_INFO,
@@ -303,6 +317,7 @@ async def test_sensors_unavailable_while_update_fails(
         await hass.async_block_till_done()
 
     assert message in caplog.text
+    assert "boom" not in caplog.text
 
     assert entry.state is ConfigEntryState.LOADED
     assert hass.states.get(entity_id).state == STATE_UNAVAILABLE

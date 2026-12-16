@@ -98,11 +98,17 @@
     }
   },
   "exceptions": {
-    "device_not_found": {
-      "message": "Could not find Airthings device with address {address}: {reason}"
-    },
     "incomplete_read": {
       "message": "The Airthings device did not return complete data, retrying"
+    },
+    "migration_read_failed": {
+      "message": "Could not read the Airthings device model during migration ({error_type})"
+    },
+    "no_connectable_path": {
+      "message": "No Bluetooth connection is available for the Airthings device: {reason}"
+    },
+    "read_failed": {
+      "message": "Could not read data from the Airthings device ({error_type})"
     }
   },
   "issues": {

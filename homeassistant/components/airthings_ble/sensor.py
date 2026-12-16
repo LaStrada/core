@@ -204,14 +204,10 @@ async def async_setup_entry(
     coordinator = entry.runtime_data
 
     entities = []
-    _LOGGER.debug("got sensors: %s", coordinator.data.sensors)
-    for sensor_type, sensor_value in coordinator.data.sensors.items():
+    _LOGGER.debug("Received %d sensor fields", len(coordinator.data.sensors))
+    for sensor_type in coordinator.data.sensors:
         if sensor_type not in SENSORS_MAPPING_TEMPLATE:
-            _LOGGER.debug(
-                "Unknown sensor type detected: %s, %s",
-                sensor_type,
-                sensor_value,
-            )
+            _LOGGER.debug("Skipping unknown sensor type")
             continue
         entities.append(
             AirthingsSensor(

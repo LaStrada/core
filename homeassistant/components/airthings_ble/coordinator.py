@@ -74,23 +74,19 @@ class AirthingsBLEDataUpdateCoordinator(DataUpdateCoordinator[AirthingsDevice]):
         ble_device = bluetooth.async_ble_device_from_address(self.hass, address)
 
         if not ble_device:
+            reason = bluetooth.async_address_reachability_diagnostics(
+                self.hass, address.upper(), BluetoothReachabilityIntent.CONNECTION
+            )
             raise ConfigEntryNotReady(
                 translation_domain=DOMAIN,
-                translation_key="device_not_found",
-                translation_placeholders={
-                    "address": address,
-                    "reason": bluetooth.async_address_reachability_diagnostics(
-                        self.hass,
-                        address.upper(),
-                        BluetoothReachabilityIntent.CONNECTION,
-                    ),
-                },
+                translation_key="no_connectable_path",
+                translation_placeholders={"reason": reason},
             )
         self.ble_device = ble_device
 
         if DEVICE_MODEL not in self.config_entry.data:
             _LOGGER.debug("Fetching device info for migration")
-            data = await self._async_read_device("Unable to fetch data for migration")
+            data = await self._async_read_device("migration_read_failed")
 
             self.hass.config_entries.async_update_entry(
                 self.config_entry,
@@ -102,8 +98,8 @@ class AirthingsBLEDataUpdateCoordinator(DataUpdateCoordinator[AirthingsDevice]):
                 )
             )
 
-    async def _async_read_device(self, error_message: str) -> AirthingsDevice:
-        """Read the device for migration or a scheduled update."""
+    async def _async_read_device(self, translation_key: str) -> AirthingsDevice:
+        """Read the device without exposing BLE exception details in tracebacks."""
         try:
             return await self.airthings.update_device(self.ble_device)
         except (
@@ -114,12 +110,16 @@ class AirthingsBLEDataUpdateCoordinator(DataUpdateCoordinator[AirthingsDevice]):
             ValueError,
             struct.error,
         ) as err:
-            raise UpdateFailed(f"{error_message}: {err}") from err
+            raise UpdateFailed(
+                translation_domain=DOMAIN,
+                translation_key=translation_key,
+                translation_placeholders={"error_type": type(err).__name__},
+            ) from None
 
     @override
     async def _async_update_data(self) -> AirthingsDevice:
         """Get data from Airthings BLE."""
-        data = await self._async_read_device("Unable to fetch data")
+        data = await self._async_read_device("read_failed")
 
         if not data.address:
             # The device did not report its address, which means the read did not

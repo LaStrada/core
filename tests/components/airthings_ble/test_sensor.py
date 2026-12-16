@@ -215,12 +215,14 @@ async def test_disabled_connectivity_mode_corentium_home_2(
 
 
 async def test_unknown_sensor_type_is_skipped(
+    caplog: pytest.LogCaptureFixture,
     hass: HomeAssistant,
     entity_registry: er.EntityRegistry,
 ) -> None:
     """Test that sensor types without a description do not create entities."""
     device_info = deepcopy(WAVE_DEVICE_INFO)
-    device_info.sensors = {"unknown_sensor": 42, **WAVE_DEVICE_INFO.sensors}
+    caplog.set_level(logging.DEBUG, logger="homeassistant.components.airthings_ble")
+    device_info.sensors = {"unknown_sensor": 4321.5, **WAVE_DEVICE_INFO.sensors}
 
     entry = create_entry(hass, WAVE_SERVICE_INFO, device_info)
 
@@ -231,6 +233,9 @@ async def test_unknown_sensor_type_is_skipped(
         await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
 
+    assert "Skipping unknown sensor type" in caplog.text
+    assert "unknown_sensor" not in caplog.text
+    assert "4321.5" not in caplog.text
     entries = er.async_entries_for_config_entry(entity_registry, entry.entry_id)
     assert {entity.unique_id for entity in entries} == {
         f"{WAVE_DEVICE_INFO.address}_{sensor}" for sensor in WAVE_DEVICE_INFO.sensors

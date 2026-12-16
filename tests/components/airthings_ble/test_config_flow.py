@@ -1,5 +1,6 @@
 """Test the Airthings BLE config flow."""
 
+import logging
 import struct
 from unittest.mock import patch
 
@@ -40,9 +41,15 @@ from . import (
     ],
 )
 async def test_bluetooth_discovery(
-    hass: HomeAssistant, identifier: str, expected_name: str
+    hass: HomeAssistant,
+    identifier: str,
+    expected_name: str,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Test discovery via bluetooth with a valid device."""
+    caplog.set_level(
+        logging.DEBUG, logger="homeassistant.components.airthings_ble.config_flow"
+    )
     wave_plus_device = AirthingsDeviceType.WAVE_PLUS
     with (
         patch_async_ble_device_from_address(WAVE_SERVICE_INFO),
@@ -61,6 +68,9 @@ async def test_bluetooth_discovery(
             data=WAVE_SERVICE_INFO,
         )
 
+    assert caplog.messages.count("Discovered an Airthings Wave Plus device") == 1
+    assert WAVE_SERVICE_INFO.address not in caplog.text
+    assert "123456" not in caplog.text
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "bluetooth_confirm"
     assert result["description_placeholders"] == {"name": expected_name}
@@ -126,17 +136,18 @@ async def test_bluetooth_discovery_no_BLEDevice(hass: HomeAssistant) -> None:
 @pytest.mark.parametrize(
     ("exc", "reason"),
     [
-        (ValueError("bad data"), "unknown"),
-        (TimeoutError(), "cannot_connect"),
-        (DisconnectedError(), "cannot_connect"),
-        (BleakError(), "cannot_connect"),
-        (UnsupportedDeviceError(), "unsupported_device"),
+        (ValueError("private-error"), "unknown"),
+        (TimeoutError("private-error"), "cannot_connect"),
+        (DisconnectedError("private-error"), "cannot_connect"),
+        (BleakError("private-error"), "cannot_connect"),
+        (UnsupportedDeviceError("private-error"), "unsupported_device"),
     ],
 )
 async def test_bluetooth_discovery_airthings_ble_update_failed(
-    hass: HomeAssistant, exc: Exception, reason: str
+    hass: HomeAssistant, exc: Exception, reason: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Test discovery via bluetooth but there's an exception from airthings-ble."""
+    caplog.set_level(logging.DEBUG, logger="homeassistant.components.airthings_ble")
     with (
         patch_async_ble_device_from_address(WAVE_SERVICE_INFO),
         patch_airthings_ble(side_effect=exc),
@@ -149,6 +160,10 @@ async def test_bluetooth_discovery_airthings_ble_update_failed(
 
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == reason
+    assert "Discovered an Airthings" not in caplog.text
+    assert "private-error" not in caplog.text
+    assert WAVE_SERVICE_INFO.address not in caplog.text
+    assert WAVE_SERVICE_INFO.name not in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -192,8 +207,13 @@ async def test_bluetooth_discovery_already_setup(hass: HomeAssistant) -> None:
     assert result["reason"] == "already_configured"
 
 
-async def test_user_setup(hass: HomeAssistant) -> None:
+async def test_user_setup(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
+) -> None:
     """Test the user initiated form."""
+    caplog.set_level(
+        logging.DEBUG, logger="homeassistant.components.airthings_ble.config_flow"
+    )
     wave_plus_device = AirthingsDeviceType.WAVE_PLUS
     with (
         patch(
@@ -213,6 +233,9 @@ async def test_user_setup(hass: HomeAssistant) -> None:
         result = await hass.config_entries.flow.async_init(
             DOMAIN, context={"source": SOURCE_USER}
         )
+    assert caplog.messages.count("Discovered an Airthings Wave Plus device") == 1
+    assert WAVE_SERVICE_INFO.address not in caplog.text
+    assert "123456" not in caplog.text
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "user"
     assert result["errors"] is None
@@ -354,12 +377,19 @@ async def test_user_setup_unknown_error(
 
 
 @pytest.mark.parametrize(
-    "exc", [BleakError("An error"), TimeoutError(), DisconnectedError()]
+    "exc",
+    [
+        BleakError("private-error"),
+        TimeoutError("private-error"),
+        DisconnectedError("private-error"),
+    ],
 )
 async def test_user_setup_unable_to_connect(
-    hass: HomeAssistant, exc: Exception
+    hass: HomeAssistant, exc: Exception, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Test the user initiated form with a device that's failing connection."""
+    logger = "homeassistant.components.airthings_ble.config_flow"
+    caplog.set_level(logging.DEBUG, logger=logger)
     with (
         patch(
             "homeassistant.components.airthings_ble.config_flow.async_discovered_service_info",
@@ -374,6 +404,14 @@ async def test_user_setup_unable_to_connect(
 
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "no_devices_found"
+    assert [
+        (record.levelno, record.getMessage())
+        for record in caplog.records
+        if record.name == logger
+    ] == [(logging.DEBUG, f"Bluetooth discovery failed ({type(exc).__name__})")]
+    assert "private-error" not in caplog.text
+    assert WAVE_SERVICE_INFO.address not in caplog.text
+    assert WAVE_SERVICE_INFO.name not in caplog.text
 
 
 async def test_unsupported_device(hass: HomeAssistant) -> None:

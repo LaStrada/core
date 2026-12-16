@@ -77,16 +77,18 @@ class AirthingsConfigFlow(ConfigFlow, domain=DOMAIN):
             self.hass, discovery_info.address
         )
         if ble_device is None:
-            _LOGGER.debug("no ble_device in _get_device_data")
+            _LOGGER.debug("Device is not available for a Bluetooth connection")
             raise AirthingsDeviceUpdateError("No ble_device")
 
         try:
             device = await data.update_device(ble_device)
         except (BleakError, DisconnectedError, OSError) as err:
+            _LOGGER.debug("Bluetooth discovery failed (%s)", type(err).__name__)
             raise AirthingsDeviceUpdateError("Failed getting device data") from err
         except UnsupportedDeviceError:
-            _LOGGER.debug("Skipping unsupported device: %s", discovery_info.name)
+            _LOGGER.debug("Skipping unsupported device")
             raise
+        _LOGGER.debug("Discovered an Airthings %s device", device.model.product_name)
         return device
 
     @override
@@ -94,7 +96,6 @@ class AirthingsConfigFlow(ConfigFlow, domain=DOMAIN):
         self, discovery_info: BluetoothServiceInfo
     ) -> ConfigFlowResult:
         """Handle the bluetooth discovery step."""
-        _LOGGER.debug("Discovered BT device: %s", discovery_info)
         await self.async_set_unique_id(discovery_info.address)
         self._abort_if_unique_id_configured()
 
@@ -170,9 +171,7 @@ class AirthingsConfigFlow(ConfigFlow, domain=DOMAIN):
             if MFCT_ID not in discovery_info.manufacturer_data:
                 continue
             if not any(uuid in SERVICE_UUIDS for uuid in discovery_info.service_uuids):
-                _LOGGER.debug(
-                    "Skipping unsupported device: %s (%s)", discovery_info.name, address
-                )
+                _LOGGER.debug("Skipping device without a supported service")
                 continue
             devices.append(discovery_info)
 
@@ -181,25 +180,12 @@ class AirthingsConfigFlow(ConfigFlow, domain=DOMAIN):
             data = AirthingsBluetoothDeviceData(logger=_LOGGER)
             try:
                 device = await self._get_device(data, discovery_info)
-            except AirthingsDeviceUpdateError:
-                _LOGGER.error(
-                    "Error connecting to and getting data from %s (%s)",
-                    discovery_info.name,
-                    discovery_info.address,
-                )
-                continue
-            except UnsupportedDeviceError:
-                _LOGGER.debug(
-                    "Skipping unsupported device: %s (%s)",
-                    discovery_info.name,
-                    discovery_info.address,
-                )
+            except AirthingsDeviceUpdateError, UnsupportedDeviceError:
                 continue
             except (ValueError, struct.error) as err:
                 _LOGGER.error("Invalid Airthings data (%s)", type(err).__name__)
                 return self.async_abort(reason="unknown")
             name = get_name(device)
-            _LOGGER.debug("Discovered Airthings device: %s (%s)", name, address)
             self._discovered_devices[address] = Discovery(
                 name, discovery_info, device, data
             )
