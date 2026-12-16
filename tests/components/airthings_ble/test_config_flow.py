@@ -320,7 +320,9 @@ async def test_user_setup_unknown_error(
     assert result["reason"] == reason
 
 
-async def test_user_setup_unable_to_connect(hass: HomeAssistant) -> None:
+async def test_user_setup_unable_to_connect(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
+) -> None:
     """Test the user initiated form with a device that's failing connection."""
     with (
         patch(
@@ -336,6 +338,13 @@ async def test_user_setup_unable_to_connect(hass: HomeAssistant) -> None:
 
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "no_devices_found"
+    assert [
+        message
+        for message in caplog.messages
+        if message.startswith("Error connecting to and getting data from")
+    ] == [
+        f"Error connecting to and getting data from {WAVE_SERVICE_INFO.address}: An error"
+    ]
 
 
 async def test_unsupported_device(hass: HomeAssistant) -> None:
