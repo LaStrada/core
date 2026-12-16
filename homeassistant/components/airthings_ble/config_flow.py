@@ -95,6 +95,8 @@ class AirthingsConfigFlow(ConfigFlow, domain=DOMAIN):
                 "Unknown error occurred from %s: %s", discovery_info.address, err
             )
             raise
+        if not device.address:
+            raise AirthingsDeviceUpdateError("Incomplete device data")
         return device
 
     @override

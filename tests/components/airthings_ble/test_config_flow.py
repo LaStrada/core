@@ -42,6 +42,7 @@ async def test_bluetooth_discovery(
         patch_async_ble_device_from_address(WAVE_SERVICE_INFO),
         patch_airthings_ble(
             AirthingsDevice(
+                address=WAVE_SERVICE_INFO.address,
                 manufacturer="Airthings AS",
                 model=wave_plus_device,
                 name="Airthings Wave Plus",
@@ -81,6 +82,7 @@ async def test_user_setup_device_added_while_form_open(hass: HomeAssistant) -> N
         patch_async_ble_device_from_address(WAVE_SERVICE_INFO),
         patch_airthings_ble(
             AirthingsDevice(
+                address=WAVE_SERVICE_INFO.address,
                 manufacturer="Airthings AS",
                 model=AirthingsDeviceType.WAVE_PLUS,
                 name="Airthings Wave Plus",
@@ -170,6 +172,7 @@ async def test_user_setup(hass: HomeAssistant) -> None:
         patch_async_ble_device_from_address(WAVE_SERVICE_INFO),
         patch_airthings_ble(
             AirthingsDevice(
+                address=WAVE_SERVICE_INFO.address,
                 manufacturer="Airthings AS",
                 model=wave_plus_device,
                 name="Airthings Wave Plus",
@@ -223,6 +226,7 @@ async def test_user_setup_replaces_ignored_device(hass: HomeAssistant) -> None:
         patch_async_ble_device_from_address(WAVE_SERVICE_INFO),
         patch_airthings_ble(
             AirthingsDevice(
+                address=WAVE_SERVICE_INFO.address,
                 manufacturer="Airthings AS",
                 model=wave_plus_device,
                 name="Airthings Wave Plus",
@@ -354,6 +358,7 @@ async def test_unsupported_device(hass: HomeAssistant) -> None:
 async def test_bluetooth_confirm_firmware_required(hass: HomeAssistant) -> None:
     """Test discovery via bluetooth with a valid device."""
     device = AirthingsDevice(
+        address=WAVE_SERVICE_INFO.address,
         manufacturer="Airthings AS",
         model=AirthingsDeviceType.WAVE_ENHANCE_EU,
         name="Airthings Wave Enhance",
@@ -386,6 +391,7 @@ async def test_bluetooth_confirm_firmware_required(hass: HomeAssistant) -> None:
 async def test_step_user_firmware_required(hass: HomeAssistant) -> None:
     """Test the user has selected a device with a firmware upgrade required."""
     device = AirthingsDevice(
+        address=WAVE_SERVICE_INFO.address,
         manufacturer="Airthings AS",
         model=AirthingsDeviceType.WAVE_ENHANCE_EU,
         name="Airthings Wave Enhance",
@@ -429,5 +435,37 @@ async def test_discovering_unsupported_devices(hass: HomeAssistant) -> None:
         result = await hass.config_entries.flow.async_init(
             DOMAIN, context={"source": SOURCE_USER}
         )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "no_devices_found"
+
+
+async def test_bluetooth_incomplete_read(hass: HomeAssistant) -> None:
+    """Abort discovery if the device did not return its address."""
+    with (
+        patch_async_ble_device_from_address(WAVE_SERVICE_INFO.device),
+        patch_airthings_ble(AirthingsDevice(address="")),
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": SOURCE_BLUETOOTH}, data=WAVE_SERVICE_INFO
+        )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "cannot_connect"
+
+
+async def test_user_incomplete_read(hass: HomeAssistant) -> None:
+    """Do not offer a device after an incomplete read."""
+    with (
+        patch(
+            "homeassistant.components.airthings_ble.config_flow.async_discovered_service_info",
+            return_value=[WAVE_SERVICE_INFO],
+        ),
+        patch_async_ble_device_from_address(WAVE_SERVICE_INFO.device),
+        patch_airthings_ble(AirthingsDevice(address="")),
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": SOURCE_USER}
+        )
+
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "no_devices_found"
