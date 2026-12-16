@@ -3,12 +3,16 @@
 from copy import deepcopy
 import json
 
+from airthings_ble import AirthingsChip, DisconnectedError, UnsupportedDeviceError
+from bleak import BleakError
+from freezegun.api import FrozenDateTimeFactory
 import pytest
-from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 from pytest_homeassistant.components.bluetooth import inject_bluetooth_service_info
 from pytest_homeassistant.components.diagnostics import get_diagnostics_for_config_entry
 from pytest_homeassistant.typing import ClientSessionGenerator
 
+from homeassistant.components.airthings_ble.const import DEFAULT_SCAN_INTERVAL
 from homeassistant.components.diagnostics import REDACTED
 from homeassistant.core import HomeAssistant
 
@@ -30,6 +34,14 @@ async def loaded_entry(
     device = deepcopy(WAVE_ENHANCE_DEVICE_INFO)
     device.sensors["connectivity_mode"] = getattr(request, "param", "Bluetooth")
     device.sensors["co2"] = 1234.5
+    device.chip_versions = {
+        AirthingsChip.BLE: "1.3.0",
+        AirthingsChip.SUB: "2.6.0",
+        AirthingsChip.MSP: "private-version",
+    }
+    device.firmware = device.model.need_firmware_upgrade("T-SUB-2.6.0-private-build")
+    device.sensors["private-key"] = "private-value"
+    device.sensors["noise"] = None
     entry = create_entry(hass, service_info, device)
     inject_bluetooth_service_info(hass, service_info)
     with (
@@ -53,12 +65,31 @@ async def test_diagnostics(
     )
     assert result["data"] == {
         "entry_state": "loaded",
+        "bluetooth": {"detected": True, "connectable": True},
         "last_update_success": True,
         "update_interval_seconds": 300,
         "device": {
             "model": "WAVE_ENHANCE_EU",
             "connectivity_mode": "smartlink",
-            "sensor_count": 9,
+            "sensor_count": 10,
+            "sensor_types": [
+                "battery",
+                "co2",
+                "connectivity_mode",
+                "humidity",
+                "lux",
+                "noise",
+                "pressure",
+                "temperature",
+                "voc",
+            ],
+            "sensors_without_value": ["noise"],
+            "firmware": {
+                "chips": {"BLE": "1.3.0", "SUB": "2.6.0"},
+                "current": "2.6.0",
+                "required": "2.6.1",
+                "upgrade_needed": True,
+            },
         },
     }
     [issue] = result["issues"]
@@ -71,6 +102,7 @@ async def test_diagnostics(
     assert WAVE_ENHANCE_DEVICE_INFO.name not in serialized
     assert WAVE_ENHANCE_SERVICE_INFO.name not in serialized
     assert WAVE_ENHANCE_SERVICE_INFO.manufacturer_data[820].hex() not in serialized
+    assert "private-" not in serialized
     assert "1234.5" not in serialized
 
 
@@ -84,7 +116,9 @@ async def test_missing_device_data(
     loaded_entry.runtime_data.last_update_success = False
     assert await get_diagnostics_for_config_entry(hass, hass_client, loaded_entry) == {
         "entry_state": "loaded",
+        "bluetooth": {"detected": True, "connectable": True},
         "last_update_success": False,
+        "last_error": "unknown",
         "update_interval_seconds": 300,
     }
 
@@ -99,3 +133,63 @@ async def test_unloaded_entry(
     assert await get_diagnostics_for_config_entry(hass, hass_client, loaded_entry) == {
         "entry_state": "not_loaded"
     }
+
+
+@pytest.mark.parametrize(
+    ("error", "category"),
+    [
+        (TimeoutError, "timeout"),
+        (DisconnectedError, "disconnected"),
+        (UnsupportedDeviceError, "unsupported_device"),
+        (BleakError, "bluetooth"),
+        (ValueError, "unknown"),
+    ],
+)
+async def test_failed_refresh(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    loaded_entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+    error: type[Exception],
+    category: str,
+) -> None:
+    """Only export a safe error category until the next successful read."""
+    with patch_airthings_ble(side_effect=error("private-error")):
+        freezer.tick(DEFAULT_SCAN_INTERVAL)
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+    result = await get_diagnostics_for_config_entry(hass, hass_client, loaded_entry)
+    assert result["last_error"] == category
+    assert result["last_update_success"] is False
+    assert "private-" not in json.dumps(result)
+
+    with patch_airthings_ble(WAVE_ENHANCE_DEVICE_INFO):
+        freezer.tick(DEFAULT_SCAN_INTERVAL)
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+    result = await get_diagnostics_for_config_entry(hass, hass_client, loaded_entry)
+    assert "last_error" not in result
+    assert result["device"]["firmware"] == {
+        "chips": {},
+        "current": None,
+        "required": None,
+        "upgrade_needed": None,
+    }
+
+
+async def test_incomplete_read(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    loaded_entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Report an incomplete read separately from a connection failure."""
+    device = deepcopy(WAVE_ENHANCE_DEVICE_INFO)
+    device.address = ""
+    with patch_airthings_ble(device):
+        freezer.tick(DEFAULT_SCAN_INTERVAL)
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+
+    result = await get_diagnostics_for_config_entry(hass, hass_client, loaded_entry)
+    assert result["last_error"] == "incomplete_read"
