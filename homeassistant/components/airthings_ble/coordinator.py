@@ -2,7 +2,6 @@
 
 from datetime import timedelta
 import logging
-from time import monotonic
 from typing import override
 
 from airthings_ble import AirthingsBluetoothDeviceData, AirthingsDevice
@@ -15,7 +14,10 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import device_registry as dr, issue_registry as ir
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.helpers.update_coordinator import (
+    TimestampDataUpdateCoordinator,
+    UpdateFailed,
+)
 
 from .const import (
     AIRTHINGS_CLOUD_DOCUMENTATION_URL,
@@ -33,7 +35,9 @@ _LOGGER = logging.getLogger(__name__)
 type AirthingsBLEConfigEntry = ConfigEntry[AirthingsBLEDataUpdateCoordinator]
 
 
-class AirthingsBLEDataUpdateCoordinator(DataUpdateCoordinator[AirthingsDevice]):
+class AirthingsBLEDataUpdateCoordinator(
+    TimestampDataUpdateCoordinator[AirthingsDevice]
+):
     """Class to manage fetching Airthings BLE data."""
 
     ble_device: BLEDevice
@@ -42,10 +46,6 @@ class AirthingsBLEDataUpdateCoordinator(DataUpdateCoordinator[AirthingsDevice]):
     def __init__(self, hass: HomeAssistant, entry: AirthingsBLEConfigEntry) -> None:
         """Initialize the coordinator."""
         self.airthings = AirthingsBluetoothDeviceData(_LOGGER, is_metric=True)
-
-        self.last_successful_read: float | None = None
-        self.last_read_duration: float | None = None
-        self.consecutive_read_failures = 0
 
         device_model = entry.data.get(DEVICE_MODEL)
         interval = DEVICE_SPECIFIC_SCAN_INTERVAL.get(
@@ -107,30 +107,6 @@ class AirthingsBLEDataUpdateCoordinator(DataUpdateCoordinator[AirthingsDevice]):
 
     @override
     async def _async_update_data(self) -> AirthingsDevice:
-        """Track completed reads and update device metadata."""
-        started = monotonic()
-        try:
-            data = await self._async_fetch_data()
-        except UpdateFailed:
-            self.last_read_duration = monotonic() - started
-            self.consecutive_read_failures += 1
-            raise
-
-        self.last_successful_read = monotonic()
-        self.last_read_duration = self.last_successful_read - started
-        self.consecutive_read_failures = 0
-
-        device_registry = dr.async_get(self.hass)
-        device = device_registry.async_get_device_by_connection(
-            (dr.CONNECTION_BLUETOOTH, data.address), self.config_entry.entry_id
-        )
-        if device and device.sw_version != data.sw_version:
-            device_registry.async_update_device(device.id, sw_version=data.sw_version)
-
-        self._async_update_connectivity_mode_issue(data, device)
-        return data
-
-    async def _async_fetch_data(self) -> AirthingsDevice:
         """Get data from Airthings BLE."""
         try:
             data = await self.airthings.update_device(self.ble_device)
@@ -145,6 +121,15 @@ class AirthingsBLEDataUpdateCoordinator(DataUpdateCoordinator[AirthingsDevice]):
                 translation_domain=DOMAIN,
                 translation_key="incomplete_read",
             )
+
+        device_registry = dr.async_get(self.hass)
+        device = device_registry.async_get_device_by_connection(
+            (dr.CONNECTION_BLUETOOTH, data.address), self.config_entry.entry_id
+        )
+        if device and device.sw_version != data.sw_version:
+            device_registry.async_update_device(device.id, sw_version=data.sw_version)
+
+        self._async_update_connectivity_mode_issue(data, device)
         return data
 
     @callback

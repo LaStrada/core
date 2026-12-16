@@ -3,14 +3,8 @@
 from copy import deepcopy
 import json
 
-from airthings_ble import (
-    AirthingsChip,
-    AirthingsDevice,
-    DisconnectedError,
-    UnsupportedDeviceError,
-)
+from airthings_ble import AirthingsChip, DisconnectedError, UnsupportedDeviceError
 from bleak import BleakError
-from bleak.backends.device import BLEDevice
 from freezegun.api import FrozenDateTimeFactory
 import pytest
 from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
@@ -76,9 +70,7 @@ async def test_diagnostics(
         "bluetooth": {"detected": True, "connectable": True},
         "last_update_success": True,
         "update_interval_seconds": 300,
-        "consecutive_read_failures": 0,
         "seconds_since_last_successful_read": 0,
-        "last_read_duration_seconds": 0.0,
         "device": {
             "model": "WAVE_ENHANCE_EU",
             "connectivity_mode": "smartlink",
@@ -125,17 +117,14 @@ async def test_missing_device_data(
     """Return polling status when there is no device data."""
     loaded_entry.runtime_data.data = None
     loaded_entry.runtime_data.last_update_success = False
-    loaded_entry.runtime_data.last_successful_read = None
-    loaded_entry.runtime_data.last_read_duration = None
+    loaded_entry.runtime_data.last_update_success_time = None
     assert await get_diagnostics_for_config_entry(hass, hass_client, loaded_entry) == {
         "entry_state": "loaded",
         "bluetooth": {"detected": True, "connectable": True},
         "last_update_success": False,
         "last_error": "unknown",
         "update_interval_seconds": 300,
-        "consecutive_read_failures": 0,
         "seconds_since_last_successful_read": None,
-        "last_read_duration_seconds": None,
     }
 
 
@@ -175,7 +164,6 @@ async def test_failed_refresh(
         async_fire_time_changed(hass)
         await hass.async_block_till_done()
     result = await get_diagnostics_for_config_entry(hass, hass_client, loaded_entry)
-    assert result["consecutive_read_failures"] == 1
     assert result["seconds_since_last_successful_read"] == DEFAULT_SCAN_INTERVAL
     assert result["last_error"] == category
     assert result["last_update_success"] is False
@@ -186,6 +174,7 @@ async def test_failed_refresh(
         async_fire_time_changed(hass)
         await hass.async_block_till_done()
     result = await get_diagnostics_for_config_entry(hass, hass_client, loaded_entry)
+    assert result["seconds_since_last_successful_read"] == 0
     assert "last_error" not in result
     assert result["device"]["firmware"] == {
         "chips": {},
@@ -213,47 +202,21 @@ async def test_incomplete_read(
     assert result["last_error"] == "incomplete_read"
 
 
-async def test_read_history(
+async def test_read_age(
     hass: HomeAssistant,
     hass_client: ClientSessionGenerator,
     loaded_entry: MockConfigEntry,
     freezer: FrozenDateTimeFactory,
 ) -> None:
-    """Track completed reads across consecutive failures and recovery."""
-    incomplete = deepcopy(WAVE_ENHANCE_DEVICE_INFO)
-    incomplete.address = ""
-
-    async def timeout(_device: BLEDevice) -> AirthingsDevice:
-        freezer.tick(2.125)
-        raise TimeoutError("private-error")
-
-    async def recover(_device: BLEDevice) -> AirthingsDevice:
-        freezer.tick(0.375)
-        return WAVE_ENHANCE_DEVICE_INFO
-
-    with patch_airthings_ble(incomplete):
-        freezer.tick(DEFAULT_SCAN_INTERVAL)
-        async_fire_time_changed(hass)
-        await hass.async_block_till_done()
-
-    with patch_airthings_ble(side_effect=timeout):
-        freezer.tick(DEFAULT_SCAN_INTERVAL)
-        async_fire_time_changed(hass)
-        await hass.async_block_till_done()
-
+    """Report whole seconds and never a negative age after a clock correction."""
+    freezer.tick(17.5)
     result = await get_diagnostics_for_config_entry(hass, hass_client, loaded_entry)
-    assert result["consecutive_read_failures"] == 2
-    assert result["last_read_duration_seconds"] == 2.125
-    assert result["seconds_since_last_successful_read"] == 2 * DEFAULT_SCAN_INTERVAL + 2
-
-    with patch_airthings_ble(side_effect=recover):
-        freezer.tick(DEFAULT_SCAN_INTERVAL)
-        async_fire_time_changed(hass)
-        await hass.async_block_till_done()
-
-    freezer.tick(17)
-    result = await get_diagnostics_for_config_entry(hass, hass_client, loaded_entry)
-    assert result["consecutive_read_failures"] == 0
-    assert result["last_read_duration_seconds"] == 0.375
     assert result["seconds_since_last_successful_read"] == 17
-    assert "last_error" not in result
+
+    with patch_airthings_ble(WAVE_ENHANCE_DEVICE_INFO):
+        freezer.tick(DEFAULT_SCAN_INTERVAL)
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+    freezer.tick(-30)
+    result = await get_diagnostics_for_config_entry(hass, hass_client, loaded_entry)
+    assert result["seconds_since_last_successful_read"] == 0
